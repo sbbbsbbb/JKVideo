@@ -12,6 +12,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { DanmakuItem } from "../services/types";
 import { danmakuColorToCss } from "../utils/danmaku";
+import { useTheme } from "../utils/theme";
 
 interface Props {
   danmakus: DanmakuItem[];
@@ -34,6 +35,24 @@ const DRIP_INTERVAL = 250;
 const FAST_DRIP_INTERVAL = 100;
 const QUEUE_FAST_THRESHOLD = 50;
 const SEEK_THRESHOLD = 2;
+
+// ─── Animated.Value 对象池，减少频繁创建/GC ──────────────────────────────────
+const animPool: Animated.Value[] = [];
+const POOL_MAX = 64;
+
+function acquireAnim(): Animated.Value {
+  const v = animPool.pop();
+  if (v) { v.setValue(0); return v; }
+  return new Animated.Value(0);
+}
+
+function releaseAnims(items: DisplayedDanmaku[]) {
+  for (const item of items) {
+    if (animPool.length < POOL_MAX) {
+      animPool.push(item._fadeAnim);
+    }
+  }
+}
 
 // ─── 舰长等级 ───────────────────────────────────────────────────────────────────
 const GUARD_LABELS: Record<number, { text: string; color: string }> = {
@@ -65,6 +84,7 @@ export default function DanmakuList({
   maxItems = 100,
   giftCounts,
 }: Props) {
+  const theme = useTheme();
   const flatListRef = useRef<FlatList>(null);
   const [displayedItems, setDisplayedItems] = useState<DisplayedDanmaku[]>([]);
   const [unseenCount, setUnseenCount] = useState(0);
@@ -151,7 +171,7 @@ export default function DanmakuList({
         if (queueRef.current.length === 0) return;
 
         const item = queueRef.current.shift()!;
-        const fadeAnim = new Animated.Value(0);
+        const fadeAnim = acquireAnim();
         const displayed: DisplayedDanmaku = {
           ...item,
           _key: keyCounterRef.current++,
@@ -166,9 +186,13 @@ export default function DanmakuList({
 
         setDisplayedItems((prev) => {
           const next = [...prev, displayed];
-          return next.length > maxItems
-            ? next.slice(-Math.floor(maxItems / 2))
-            : next;
+          if (next.length > maxItems) {
+            const trimCount = next.length - Math.floor(maxItems / 2);
+            const trimmed = next.slice(trimCount);
+            releaseAnims(next.slice(0, trimCount));
+            return trimmed;
+          }
+          return next;
         });
 
         if (isAtBottomRef.current) {
@@ -209,58 +233,83 @@ export default function DanmakuList({
   }, []);
 
   // ─── Live mode render (B站-style chat) ─────────────────────────────────────
-  const renderLiveItem = useCallback(({ item }: { item: DisplayedDanmaku }) => {
-    const guard = item.guardLevel ? GUARD_LABELS[item.guardLevel] : null;
-    const timeStr = formatLiveTime(item.timeline);
-    return (
-      <Animated.View style={[liveStyles.row, { opacity: item._fadeAnim }]}>
-        {timeStr ? (
-          <Text style={liveStyles.time}>{timeStr}</Text>
-        ) : null}
-        <View style={liveStyles.msgBody}>
-          {guard && (
-            <View style={[liveStyles.guardTag, { backgroundColor: guard.color }]}>
-              <Text style={liveStyles.guardTagText}>{guard.text}</Text>
-            </View>
-          )}
-          {item.isAdmin && (
-            <View style={[liveStyles.guardTag, { backgroundColor: "#e53935" }]}>
-              <Text style={liveStyles.guardTagText}>房管</Text>
-            </View>
-          )}
-          {item.medalLevel != null && item.medalName && (
-            <View style={liveStyles.medalTag}>
-              <Text style={liveStyles.medalName}>{item.medalName}</Text>
-              <View style={liveStyles.medalLvBox}>
-                <Text style={liveStyles.medalLv}>{item.medalLevel}</Text>
+  const renderLiveItem = useCallback(
+    ({ item }: { item: DisplayedDanmaku }) => {
+      const guard = item.guardLevel ? GUARD_LABELS[item.guardLevel] : null;
+      const timeStr = formatLiveTime(item.timeline);
+      return (
+        <Animated.View
+          style={[
+            liveStyles.row,
+            { opacity: item._fadeAnim, borderBottomColor: theme.border },
+          ]}
+        >
+          {timeStr ? <Text style={liveStyles.time}>{timeStr}</Text> : null}
+          <View style={liveStyles.msgBody}>
+            {guard && (
+              <View
+                style={[liveStyles.guardTag, { backgroundColor: guard.color }]}
+              >
+                <Text style={liveStyles.guardTagText}>{guard.text}</Text>
               </View>
-            </View>
-          )}
-          <Text style={liveStyles.uname} numberOfLines={1}>
-            {item.uname ?? "匿名"}
-          </Text>
-          <Text style={liveStyles.colon}>：</Text>
-          <Text style={liveStyles.text} numberOfLines={2}>
-            {item.text}
-          </Text>
-        </View>
-      </Animated.View>
-    );
-  }, []);
+            )}
+            {item.isAdmin && (
+              <View
+                style={[liveStyles.guardTag, { backgroundColor: "#e53935" }]}
+              >
+                <Text style={liveStyles.guardTagText}>房管</Text>
+              </View>
+            )}
+            {item.medalLevel != null && item.medalName && (
+              <View style={liveStyles.medalTag}>
+                <Text style={liveStyles.medalName}>{item.medalName}</Text>
+                <View style={liveStyles.medalLvBox}>
+                  <Text style={[liveStyles.medalLv, { color: theme.text }]}>
+                    {item.medalLevel}
+                  </Text>
+                </View>
+              </View>
+            )}
+            <Text style={liveStyles.uname} numberOfLines={1}>
+              {item.uname ?? "匿名"}
+            </Text>
+            <Text style={liveStyles.colon}>：</Text>
+            <Text
+              style={[liveStyles.text, { color: theme.text }]}
+              numberOfLines={2}
+            >
+              {item.text}
+            </Text>
+          </View>
+        </Animated.View>
+      );
+    },
+    [theme],
+  );
 
   // ─── Video mode render (original bubble) ───────────────────────────────────
-  const renderVideoItem = useCallback(({ item }: { item: DisplayedDanmaku }) => {
-    const dotColor = danmakuColorToCss(item.color);
-    return (
-      <Animated.View style={[styles.bubble, { opacity: item._fadeAnim }]}>
-        <View style={[styles.colorDot, { backgroundColor: dotColor }]} />
-        <Text style={styles.bubbleText} numberOfLines={3}>
-          {item.text}
-        </Text>
-        <Text style={styles.timestamp}>{formatTimestamp(item.time)}</Text>
-      </Animated.View>
-    );
-  }, []);
+  const renderVideoItem = useCallback(
+    ({ item }: { item: DisplayedDanmaku }) => {
+      const dotColor = danmakuColorToCss(item.color);
+      return (
+        <Animated.View
+          style={[
+            styles.bubble,
+            { opacity: item._fadeAnim, backgroundColor: theme.bg },
+          ]}
+        >
+          <Text
+            style={[styles.bubbleText, { color: theme.text }]}
+            numberOfLines={3}
+          >
+            {item.text}
+          </Text>
+          <Text style={styles.timestamp}>{formatTimestamp(item.time)}</Text>
+        </Animated.View>
+      );
+    },
+    [theme],
+  );
 
   const keyExtractor = useCallback(
     (item: DisplayedDanmaku) => String(item._key),
@@ -268,7 +317,13 @@ export default function DanmakuList({
   );
 
   return (
-    <View style={[styles.container, style]}>
+    <View
+      style={[
+        styles.container,
+        { backgroundColor: theme.card, borderTopColor: theme.border },
+        style,
+      ]}
+    >
       {!hideHeader && (
         <TouchableOpacity
           style={styles.header}
@@ -298,8 +353,13 @@ export default function DanmakuList({
             data={displayedItems}
             keyExtractor={keyExtractor}
             renderItem={isLive ? renderLiveItem : renderVideoItem}
-            style={isLive ? liveStyles.list : styles.list}
-            contentContainerStyle={isLive ? liveStyles.listContent : styles.listContent}
+            style={[
+              isLive ? liveStyles.list : styles.list,
+              { backgroundColor: theme.card },
+            ]}
+            contentContainerStyle={
+              isLive ? liveStyles.listContent : styles.listContent
+            }
             onScroll={handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             scrollEventThrottle={16}
@@ -321,7 +381,6 @@ export default function DanmakuList({
           )}
         </View>
       )}
-
     </View>
   );
 }
@@ -367,13 +426,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     marginVertical: 2,
     gap: 8,
-  },
-  colorDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    marginTop: 6,
-    flexShrink: 0,
   },
   bubbleText: {
     flex: 1,
@@ -422,9 +474,8 @@ const liveStyles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "flex-start",
+    justifyContent: "space-between",
     paddingVertical: 5,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#f0f0f2",
   },
   time: {
     fontSize: 10,
@@ -466,7 +517,6 @@ const liveStyles = StyleSheet.create({
     paddingHorizontal: 3,
   },
   medalLvBox: {
-    backgroundColor: "#e891ab",
     paddingHorizontal: 3,
     height: "100%",
     justifyContent: "center",

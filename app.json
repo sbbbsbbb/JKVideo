@@ -2,7 +2,7 @@
   "expo": {
     "name": "JKVideo",
     "slug": "jsvideo",
-    "version": "1.0.6",
+    "version": "1.0.19",
     "scheme": "bilibili",
     "orientation": "default",
     "icon": "./assets/icon.png",
@@ -41,19 +41,12 @@
       "expo-router",
       "react-native-video",
       "expo-screen-orientation",
-      "expo-updates",
-      "@sentry/react-native/expo"
+      "@sentry/react-native/expo",
+      "expo-secure-store",
+      "expo-image"
     ],
     "experiments": {
       "typedRoutes": true
-    },
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
-    "updates": {
-      "url": "https://u.expo.dev/eac4192a-ae80-461c-8fff-6e1a8b777bd1",
-      "checkAutomatically": "ON_LOAD",
-      "fallbackToCacheTimeout": 0
     },
     "extra": {
       "router": {},
